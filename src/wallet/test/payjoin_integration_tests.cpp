@@ -621,7 +621,7 @@ void CheckReceiverUtxoFields(IntegrationFixture& fixture, UtxoFields fields)
     const auto psbt = fixture.Proposal([&](PartiallySignedTransaction& proposal) {
         for (auto& input : proposal.inputs) {
             if (input.GetOutPoint() != COutPoint{fixture.m_receiver_coin->GetHash(), 0}) continue;
-            BOOST_REQUIRE(!input.final_script_witness.IsNull());
+            BOOST_REQUIRE(!input.final_script_witness.empty());
             input.non_witness_utxo = fixture.m_receiver_coin;
             input.witness_utxo = fixture.m_receiver_coin->vout[0];
             switch (fields) {
@@ -921,7 +921,7 @@ BOOST_FIXTURE_TEST_CASE(sender_async_scheduler_http_exchange, AsyncIntegrationFi
     BOOST_CHECK(!m_node.mempool->exists(view.original->GetHash()));
 
     for (size_t i = 0; i < psbt.inputs.size(); ++i) {
-        if (!psbt.inputs[i].final_script_witness.IsNull()) {
+        if (!psbt.inputs[i].final_script_witness.empty()) {
             BOOST_CHECK(view.selected->vin[i].scriptWitness == psbt.inputs[i].final_script_witness);
         }
     }
@@ -1179,8 +1179,8 @@ BOOST_FIXTURE_TEST_CASE(sender_signs_receiver_proposal_and_publishes, Integratio
     for (size_t i = 0; i < unsigned_proposal->vin.size(); ++i) {
         if (unsigned_proposal->vin[i].prevout.hash == m_receiver_coin->GetHash()) {
             checked_receiver = true;
-            BOOST_CHECK(!signed_proposal.inputs[i].final_script_witness.IsNull());
-            BOOST_CHECK(result.selected->vin[i].scriptWitness.stack == signed_proposal.inputs[i].final_script_witness.stack);
+            BOOST_CHECK(!signed_proposal.inputs[i].final_script_witness.empty());
+            BOOST_CHECK(result.selected->vin[i].scriptWitness == signed_proposal.inputs[i].final_script_witness);
         }
     }
 

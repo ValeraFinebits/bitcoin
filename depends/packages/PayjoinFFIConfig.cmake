@@ -1,3 +1,7 @@
+# Copyright (c) The Bitcoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or https://opensource.org/license/mit.
+
 set(PAYJOIN_FFI_TEST_UTILS @PAYJOIN_FFI_TEST_UTILS@)
 
 include(CMakeFindDependencyMacro)

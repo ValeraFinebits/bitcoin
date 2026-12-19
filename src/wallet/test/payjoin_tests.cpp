@@ -220,7 +220,7 @@ void ClearFinalizedInputs(PartiallySignedTransaction& psbt)
 {
     for (auto& input : psbt.inputs) {
         input.final_script_sig.clear();
-        input.final_script_witness.stack.clear();
+        input.final_script_witness = {};
     }
 }
 
@@ -430,7 +430,7 @@ BOOST_AUTO_TEST_CASE(sender_requires_utxo_data_for_fallback_extraction)
     }
     BOOST_REQUIRE(!psbt.inputs.empty());
     BOOST_CHECK(!psbt.inputs.front().final_script_sig.empty());
-    BOOST_CHECK(!psbt.inputs.front().final_script_witness.stack.empty());
+    BOOST_CHECK(!psbt.inputs.front().final_script_witness.empty());
     const auto expected_psbt = SerializePsbtForComparison(psbt);
 
     auto event_log = std::make_shared<InMemoryEventLog>();
