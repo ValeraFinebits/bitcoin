@@ -966,7 +966,7 @@ BOOST_AUTO_TEST_CASE(sender_preparation_barrier_failure_does_not_leave_queued_pa
 
     class FailingBarrierRunner final : public util::ImmediateTaskRunner
     {
-        void insert(std::function<void()>) override { throw std::runtime_error{"barrier unavailable"}; }
+        [[noreturn]] void insert(std::function<void()>) override { throw std::runtime_error{"barrier unavailable"}; }
     };
 
     m_node.validation_signals = std::make_unique<ValidationSignals>(std::make_unique<FailingBarrierRunner>());
@@ -1756,7 +1756,7 @@ void CheckUnregisteredForeignSpend(SenderFixture& fixture, bool collision, bool 
     CMutableTransaction other{*before.original};
     for (auto& input : other.vin) {
         input.scriptSig.clear();
-        input.scriptWitness.SetNull();
+        input.scriptWitness = {};
     }
     other.vout[0].nValue -= 1000;
     PartiallySignedTransaction psbt{other, 0};
@@ -1834,7 +1834,7 @@ BOOST_AUTO_TEST_CASE(sender_observation_uses_spending_index_before_original_is_r
     const auto sign = [&](CMutableTransaction tx) {
         for (auto& input : tx.vin) {
             input.scriptSig.clear();
-            input.scriptWitness.SetNull();
+            input.scriptWitness = {};
         }
         PartiallySignedTransaction psbt{tx, 0};
         bool complete{false};
@@ -2439,7 +2439,7 @@ BOOST_AUTO_TEST_CASE(sender_confirmed_conflict_releases_exposed_inputs)
     CMutableTransaction conflict{*original};
     for (auto& input : conflict.vin) {
         input.scriptSig.clear();
-        input.scriptWitness.SetNull();
+        input.scriptWitness = {};
     }
 
     conflict.vout[0].nValue -= 1000;
@@ -2810,8 +2810,10 @@ BOOST_AUTO_TEST_CASE(sender_witness_identity_is_checked_before_selection)
     BOOST_REQUIRE(!original->vin.empty());
 
     CMutableTransaction mismatched{*original};
-    BOOST_REQUIRE(!mismatched.vin[0].scriptWitness.stack.empty());
-    mismatched.vin[0].scriptWitness.stack[0].push_back(0);
+    auto stack = mismatched.vin[0].scriptWitness.ToVectors();
+    BOOST_REQUIRE(!stack.empty());
+    stack[0].push_back(0);
+    mismatched.vin[0].scriptWitness = CScriptWitness{stack};
     const auto wallet_transaction = MakeTransactionRef(std::move(mismatched));
     BOOST_REQUIRE(wallet_transaction->GetHash() == original->GetHash());
     BOOST_REQUIRE(wallet_transaction->GetWitnessHash() != original->GetWitnessHash());
@@ -2862,9 +2864,11 @@ BOOST_AUTO_TEST_CASE(sender_publication_retry_rejects_changed_wallet_witness)
 
     CMutableTransaction changed{*selected.selected};
     BOOST_REQUIRE(!changed.vin.empty());
-    BOOST_REQUIRE(!changed.vin[0].scriptWitness.stack.empty());
-    BOOST_REQUIRE(changed.vin[0].scriptWitness.stack[0].size() > 1);
-    changed.vin[0].scriptWitness.stack[0].pop_back();
+    auto stack = changed.vin[0].scriptWitness.ToVectors();
+    BOOST_REQUIRE(!stack.empty());
+    BOOST_REQUIRE(stack[0].size() > 1);
+    stack[0].pop_back();
+    changed.vin[0].scriptWitness = CScriptWitness{stack};
     const auto wallet_transaction = MakeTransactionRef(std::move(changed));
     BOOST_REQUIRE(wallet_transaction->GetHash() == selected.selected->GetHash());
     BOOST_REQUIRE(wallet_transaction->GetWitnessHash() != selected.selected->GetWitnessHash());
@@ -4402,7 +4406,7 @@ BOOST_AUTO_TEST_CASE(sender_cancel_after_original_reorg_observes_conflict)
     CMutableTransaction other{*original};
     for (auto& input : other.vin) {
         input.scriptSig.clear();
-        input.scriptWitness.SetNull();
+        input.scriptWitness = {};
     }
 
     other.vout[0].nValue -= 1000;

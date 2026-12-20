@@ -336,7 +336,7 @@ SenderFixture::SenderFixture(Execution execution, std::unique_ptr<SenderTranspor
     BOOST_REQUIRE(m_sender->Scanner().Scan(m_node.chainman->ActiveChain().Genesis()->GetBlockHash(), 0,
                                            std::nullopt, reserver, false)
                       .status == ScanResult::SUCCESS);
-    m_receiver = CreateSyncedWallet(*m_node.chain, m_node.chainman->ActiveChain(), m_receiver_key);
+    m_receiver = CreateSyncedWallet(m_node, m_receiver_key);
     m_sender->SetBroadcastTransactions(true);
 
     m_uri = "bitcoin:" + EncodeDestination(WitnessV0KeyHash{m_receiver_key.GetPubKey()}) +
