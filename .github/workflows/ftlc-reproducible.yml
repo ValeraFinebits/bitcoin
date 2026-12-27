@@ -21,29 +21,30 @@ jobs:
           - {dir: serial, jobs: 1}
           - {dir: parallel, jobs: 3}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Build the FTLC 0.4.27 benchmark prototype
+      - &prepare
+        name: Prepare FTLC 0.4.27 and the benchmark sources
         shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils cmake libboost1.90-dev linux-libc-dev ninja-build
 
           revision=97d3e0c9f7b8ed07bfdcd0280d091edc077fec8c
-          work="$RUNNER_TEMP/${{ matrix.dir }}"
+          work="$RUNNER_TEMP/ftlc"
           patch="$GITHUB_WORKSPACE/ci/test/ftlc.patch"
-          export LC_ALL=C TZ=UTC FTLC_NOCACHE=1 FTLC_JOBS=1
+          export LC_ALL=C
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$revision")
-          export SOURCE_DATE_EPOCH
+          echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" >> "$GITHUB_ENV"
           mkdir -p "$work"/{src,sqlite,headers}
           git archive "$revision" | tar -xf - -C "$work/src"
           cd "$work"
           (cd /usr/include && sed -n 's|^--- a/src/boost/|boost/|p' "$patch" | xargs cp --parents -t "$work/src/src")
           git -C src apply --unidiff-zero "$patch"
-          ln -s /usr/include/{boost,linux,asm-generic,x86_64-linux-gnu/asm} headers/
 
           curl -q -fsSL --retry 3 --proto '=https' https://rysana.com/ftlc/releases/0.4.27/ftlc-x64-linux -o ftlc
           curl -q -fsSL --retry 3 --proto '=https' https://sqlite.org/2025/sqlite-autoconf-3500400.tar.gz -o sqlite.tar.gz
@@ -52,30 +53,22 @@ jobs:
           tar -xzf sqlite.tar.gz -C sqlite --strip-components=1 sqlite-autoconf-3500400/sqlite3.{c,h}
           find src sqlite -type f -print0 | sort -z | xargs -0 sha256sum > sources.sha256
           echo '811d8146d5f11d8a0b0fae6945c48c533cf5adaef4d39e742a701321994a68b9  sources.sha256' | sha256sum -c
-
           chmod +x ftlc
-          export CC="$PWD/ftlc" CXX="$PWD/ftlc" PATH="$PWD:/usr/bin:/bin"
-          ./ftlc -O0 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED \
-            -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_JSON -DSQLITE_LIKE_DOESNT_MATCH_BLOBS \
-            -DSQLITE_OMIT_DECLTYPE -DSQLITE_OMIT_PROGRESS_CALLBACK -DSQLITE_OMIT_AUTOINIT \
-            -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 -c sqlite/sqlite3.c -o sqlite3.o
-          ar rcs libsqlite3.a sqlite3.o
-          cmake -S src -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O0 -DCMAKE_C_FLAGS_RELEASE=-O0 \
-            -DCMAKE_C_FLAGS_RELWITHDEBINFO=-O0 "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=-O0 -j ${{ matrix.jobs }}" \
-            "-DAPPEND_CPPFLAGS=-I$PWD/headers -DBOOST_NO_AUTO_PTR -U_FORTIFY_SOURCE -w" \
-            -DCMAKE_PREFIX_PATH=/usr/lib/x86_64-linux-gnu/cmake \
-            -DSQLite3_LIBRARY="$PWD/libsqlite3.a" -DSQLite3_INCLUDE_DIR="$PWD/sqlite" \
-            -DWITH_CCACHE=OFF -DENABLE_IPC=OFF -DSECP256K1_ASM=OFF \
-            -DHAVE_SSE41=OFF -DHAVE_AVX2=OFF -DHAVE_CLMUL=OFF \
-            -DCMAKE_JOB_POOLS=link_pool=1 -DCMAKE_JOB_POOL_LINK=link_pool
-          ninja -C build -j ${{ matrix.jobs }} ${{ env.TARGETS }}
-          dpkg-query -W binutils cmake libboost1.90-dev linux-libc-dev ninja-build > build/bin/packages.txt
+
+      - name: Build the FTLC benchmark prototype
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/ftlc"
+          ln -s /usr/include/{boost,linux,asm-generic,x86_64-linux-gnu/asm} headers/
+          export PATH=/usr/bin:/bin CMAKE_PREFIX_PATH=/usr/lib/x86_64-linux-gnu/cmake
+          export FTLC_INCLUDES="-I$PWD/headers"
+          bash "$GITHUB_WORKSPACE/ci/test/ftlc-build.bash" "$RUNNER_TEMP/${{ matrix.dir }}" ${{ matrix.jobs }}
+          dpkg-query -W binutils cmake libboost1.90-dev linux-libc-dev ninja-build > "$RUNNER_TEMP/${{ matrix.dir }}/bin/packages.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ matrix.dir }}
-          path: ${{ runner.temp }}/${{ matrix.dir }}/build/bin/
+          path: ${{ runner.temp }}/${{ matrix.dir }}/bin/
           retention-days: 1
           if-no-files-found: error
           overwrite: true
@@ -104,3 +97,40 @@ jobs:
             done < mismatches
             exit 1
           fi
+
+  guix:
+    if: github.repository == 'ValeraFinebits/bitcoin'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - *checkout
+      - *prepare
+      - name: Install Guix
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -q -fsSL --retry 3 --proto '=https' https://ftp.gnu.org/gnu/guix/guix-binary-1.5.0.x86_64-linux.tar.xz -o guix.tar.xz
+          echo 'aa41025489c5061543e9c48873eaa829b900b2da75d40f9648913622f5f47817  guix.tar.xz' | sha256sum -c
+          sudo tar -xJf guix.tar.xz -C / --no-overwrite-dir
+          profile=/var/guix/profiles/per-user/root/current-guix
+          sudo groupadd --system guixbuild
+          for i in {1..4}; do
+            sudo useradd --system -g guixbuild -G guixbuild -d /var/empty -s /usr/sbin/nologin "guixbuilder$i"
+          done
+          for farm in ci bordeaux; do
+            sudo cat "$profile/share/guix/$farm.guix.gnu.org.pub" | sudo "$profile/bin/guix" archive --authorize
+          done
+          sudo systemd-run --unit=guix-daemon --service-type=exec "$profile/bin/guix-daemon" --build-users-group=guixbuild
+          echo "$profile/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify with Bitcoin Core's pinned Guix
+        shell: bash
+        run: |
+          (cd /usr && cp -a --parents include/boost lib/x86_64-linux-gnu/cmake/{Boost,boost_headers}-1.90.0 "$RUNNER_TEMP/ftlc/")
+          source contrib/guix/libexec/prelude.bash
+          JOBS=3
+          drv=$(time-machine build -d -f ci/test/ftlc.scm)
+          out=$(guix build -c "$JOBS" "$drv")
+          guix build -c "$JOBS" --check "$drv"
+          cd "$out"
+          sha256sum ${{ env.TARGETS }} | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
