@@ -1,0 +1,106 @@
+name: FTLC reproducibility
+
+on:
+  push:
+    branches: [experiment/ftlc-reproducible]
+
+permissions:
+  contents: read
+
+env:
+  TARGETS: bitcoin bitcoind bitcoin-cli bitcoin-tx bitcoin-util bitcoin-wallet test_bitcoin
+
+jobs:
+  build:
+    if: github.repository == 'ValeraFinebits/bitcoin'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - {dir: serial, jobs: 1}
+          - {dir: parallel, jobs: 3}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build the FTLC 0.4.27 benchmark prototype
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils cmake libboost1.90-dev linux-libc-dev ninja-build
+
+          revision=97d3e0c9f7b8ed07bfdcd0280d091edc077fec8c
+          work="$RUNNER_TEMP/${{ matrix.dir }}"
+          patch="$GITHUB_WORKSPACE/ci/test/ftlc.patch"
+          export LC_ALL=C TZ=UTC FTLC_NOCACHE=1 FTLC_JOBS=1
+          SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$revision")
+          export SOURCE_DATE_EPOCH
+          mkdir -p "$work"/{src,sqlite,headers}
+          git archive "$revision" | tar -xf - -C "$work/src"
+          cd "$work"
+          (cd /usr/include && sed -n 's|^--- a/src/boost/|boost/|p' "$patch" | xargs cp --parents -t "$work/src/src")
+          git -C src apply --unidiff-zero "$patch"
+          ln -s /usr/include/{boost,linux,asm-generic,x86_64-linux-gnu/asm} headers/
+
+          curl -q -fsSL --retry 3 --proto '=https' https://rysana.com/ftlc/releases/0.4.27/ftlc-x64-linux -o ftlc
+          curl -q -fsSL --retry 3 --proto '=https' https://sqlite.org/2025/sqlite-autoconf-3500400.tar.gz -o sqlite.tar.gz
+          echo '651768f901372226db20b87f3f3b84826e6157cc341b5701f439242fdba14f35  ftlc' | sha256sum -c
+          echo 'a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18  sqlite.tar.gz' | sha256sum -c
+          tar -xzf sqlite.tar.gz -C sqlite --strip-components=1 sqlite-autoconf-3500400/sqlite3.{c,h}
+          find src sqlite -type f -print0 | sort -z | xargs -0 sha256sum > sources.sha256
+          echo '811d8146d5f11d8a0b0fae6945c48c533cf5adaef4d39e742a701321994a68b9  sources.sha256' | sha256sum -c
+
+          chmod +x ftlc
+          export CC="$PWD/ftlc" CXX="$PWD/ftlc" PATH="$PWD:/usr/bin:/bin"
+          ./ftlc -O0 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED \
+            -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_JSON -DSQLITE_LIKE_DOESNT_MATCH_BLOBS \
+            -DSQLITE_OMIT_DECLTYPE -DSQLITE_OMIT_PROGRESS_CALLBACK -DSQLITE_OMIT_AUTOINIT \
+            -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 -c sqlite/sqlite3.c -o sqlite3.o
+          ar rcs libsqlite3.a sqlite3.o
+          cmake -S src -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-O0 -DCMAKE_C_FLAGS_RELEASE=-O0 \
+            -DCMAKE_C_FLAGS_RELWITHDEBINFO=-O0 "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=-O0 -j ${{ matrix.jobs }}" \
+            "-DAPPEND_CPPFLAGS=-I$PWD/headers -DBOOST_NO_AUTO_PTR -U_FORTIFY_SOURCE -w" \
+            -DCMAKE_PREFIX_PATH=/usr/lib/x86_64-linux-gnu/cmake \
+            -DSQLite3_LIBRARY="$PWD/libsqlite3.a" -DSQLite3_INCLUDE_DIR="$PWD/sqlite" \
+            -DWITH_CCACHE=OFF -DENABLE_IPC=OFF -DSECP256K1_ASM=OFF \
+            -DHAVE_SSE41=OFF -DHAVE_AVX2=OFF -DHAVE_CLMUL=OFF \
+            -DCMAKE_JOB_POOLS=link_pool=1 -DCMAKE_JOB_POOL_LINK=link_pool
+          ninja -C build -j ${{ matrix.jobs }} ${{ env.TARGETS }}
+          dpkg-query -W binutils cmake libboost1.90-dev linux-libc-dev ninja-build > build/bin/packages.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.dir }}
+          path: ${{ runner.temp }}/${{ matrix.dir }}/build/bin/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  compare:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Compare executables
+        shell: bash
+        run: |
+          diff -u {serial,parallel}/packages.txt
+          for name in ${{ env.TARGETS }}; do
+            test -s "serial/$name"
+            test -s "parallel/$name"
+            sha256sum {serial,parallel}/"$name" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            cmp {serial,parallel}/"$name" || echo "$name" >> mismatches
+          done
+          if [[ -s mismatches ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends diffoscope-minimal
+            while read -r name; do
+              timeout 120s diffoscope --max-text-report-size 64000 {serial,parallel}/"$name" || true
+            done < mismatches
+            exit 1
+          fi

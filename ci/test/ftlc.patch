@@ -1,0 +1,298 @@
+--- a/src/bip324.h
++++ b/src/bip324.h
+@@ -30 +30 @@
+-    static constexpr std::byte IGNORE_BIT{0x80};
++    static constexpr std::byte IGNORE_BIT = static_cast<std::byte>(0x80);
+--- a/src/common/args.cpp
++++ b/src/common/args.cpp
+@@ -290 +290,2 @@
+-    return result.has_filename() ? result : result.parent_path();
++    if (result.has_filename()) return result;
++    return result.parent_path();
+--- a/src/common/netif.cpp
++++ b/src/common/netif.cpp
+@@ -24,0 +25 @@
++#include <linux/if.h>
+--- a/src/crypto/CMakeLists.txt
++++ b/src/crypto/CMakeLists.txt
+@@ -18 +17,0 @@
+-  sha256_sse4.cpp
+@@ -25,0 +25 @@
++target_compile_definitions(bitcoin_crypto PRIVATE DISABLE_OPTIMIZED_SHA256)
+--- a/src/net.cpp
++++ b/src/net.cpp
+@@ -1004 +1004,2 @@
+-    ret.resize(rng.randrange(V2Transport::MAX_GARBAGE_LEN + 1));
++    constexpr uint32_t range = V2Transport::MAX_GARBAGE_LEN + 1;
++    ret.resize(rng.randrange(range));
+--- a/src/netbase.cpp
++++ b/src/netbase.cpp
+@@ -776,2 +776,3 @@
+-    TorStreamIsolationCredentialsGenerator():
+-        m_prefix(GenerateUniquePrefix()) {
++    TorStreamIsolationCredentialsGenerator()
++    {
++        m_prefix = GenerateUniquePrefix();
+@@ -791,2 +792,2 @@
+-    const std::string m_prefix;
+-    std::atomic<uint64_t> m_counter;
++    std::string m_prefix;
++    std::atomic<uint64_t> m_counter{0};
+--- a/src/netbase.h
++++ b/src/netbase.h
+@@ -41 +41 @@
+-static inline ConnectionDirection& operator|=(ConnectionDirection& a, ConnectionDirection b) {
++inline ConnectionDirection& operator|=(ConnectionDirection& a, ConnectionDirection b) {
+@@ -46 +46 @@
+-static inline bool operator&(ConnectionDirection a, ConnectionDirection b) {
++inline bool operator&(ConnectionDirection a, ConnectionDirection b) {
+--- a/src/psbt.cpp
++++ b/src/psbt.cpp
+@@ -331 +331 @@
+-        sigdata.tap_pubkeys.emplace(Hash160(pubkey), pubkey);
++        sigdata.tap_pubkeys.emplace(Hash160(std::span{pubkey.data(), pubkey.size()}), pubkey);
+@@ -505 +505 @@
+-        sigdata.tap_pubkeys.emplace(Hash160(pubkey), pubkey);
++        sigdata.tap_pubkeys.emplace(Hash160(std::span{pubkey.data(), pubkey.size()}), pubkey);
+--- a/src/pubkey.h
++++ b/src/pubkey.h
+@@ -305,0 +306,2 @@
++    operator std::span<const unsigned char>() const { return {data(), size()}; }
++    friend std::span<const unsigned char> MakeUCharSpan(const XOnlyPubKey& key) { return {key.data(), key.size()}; }
+--- a/src/randomenv.cpp
++++ b/src/randomenv.cpp
+@@ -348,0 +349 @@
++#if defined(__GLIBC__)
+@@ -349,0 +351,3 @@
++#else
++        AddSockaddr(hasher, ifit->ifa_ifu);
++#endif
+--- a/src/rpc/rawtransaction.cpp
++++ b/src/rpc/rawtransaction.cpp
+@@ -1358 +1358 @@
+-                sigobj.pushKV("pubkey", HexStr(xonly));
++                sigobj.pushKV("pubkey", HexStr(std::span{xonly.data(), xonly.size()}));
+@@ -1390 +1390 @@
+-                path_obj.pushKV("pubkey", HexStr(xonly));
++                path_obj.pushKV("pubkey", HexStr(std::span{xonly.data(), xonly.size()}));
+@@ -1405 +1405 @@
+-            in.pushKV("taproot_internal_key", HexStr(input.m_tap_internal_key));
++            in.pushKV("taproot_internal_key", HexStr(std::span{input.m_tap_internal_key.data(), input.m_tap_internal_key.size()}));
+@@ -1527 +1527 @@
+-            out.pushKV("taproot_internal_key", HexStr(output.m_tap_internal_key));
++            out.pushKV("taproot_internal_key", HexStr(std::span{output.m_tap_internal_key.data(), output.m_tap_internal_key.size()}));
+@@ -1549 +1549 @@
+-                path_obj.pushKV("pubkey", HexStr(xonly));
++                path_obj.pushKV("pubkey", HexStr(std::span{xonly.data(), xonly.size()}));
+--- a/src/rpc/util.h
++++ b/src/rpc/util.h
+@@ -330,0 +331 @@
++    template <typename Flag> requires std::same_as<Flag, bool>
+@@ -335 +336 @@
+-        bool optional,
++        Flag optional,
+@@ -359,0 +361 @@
++    template <typename Flag> requires std::same_as<Flag, bool>
+@@ -363 +365 @@
+-        bool optional,
++        Flag optional,
+@@ -415 +417 @@
+-        : m_results{{result}}
++        : m_results(1, result)
+@@ -420 +422 @@
+-        : m_results{results}
++        : m_results(results.begin(), results.end())
+--- a/src/serialize.h
++++ b/src/serialize.h
+@@ -260 +260 @@
+-template <typename Stream, BasicByte B, size_t N> void Serialize(Stream& s, std::span<B, N> span)      { s.write(std::as_bytes(span)); }
++template <typename Stream, BasicByte B, size_t N> requires (N != std::dynamic_extent) void Serialize(Stream& s, std::span<B, N> span)      { s.write(std::as_bytes(span)); }
+@@ -276 +276 @@
+-template <typename Stream, BasicByte B, size_t N> void Unserialize(Stream& s, std::span<B, N> span) { s.read(std::as_writable_bytes(span)); }
++template <typename Stream, BasicByte B, size_t N> requires (N != std::dynamic_extent) void Unserialize(Stream& s, std::span<B, N> span) { s.read(std::as_writable_bytes(span)); }
+--- a/src/test/descriptor_tests.cpp
++++ b/src/test/descriptor_tests.cpp
+@@ -119 +119 @@
+-    for (std::regex_iterator i = search_begin; i != search_end; ++i) {
++    for (auto i = search_begin; i != search_end; ++i) {
+--- a/src/test/pow_tests.cpp
++++ b/src/test/pow_tests.cpp
+@@ -231 +231 @@
+-        blocks[i].nChainWork = i ? blocks[i - 1].nChainWork + GetBlockProof(blocks[i - 1]) : arith_uint256(0);
++        blocks[i].nChainWork = i ? arith_uint256{blocks[i - 1].nChainWork + GetBlockProof(blocks[i - 1])} : arith_uint256(0);
+--- a/src/test/script_tests.cpp
++++ b/src/test/script_tests.cpp
+@@ -1264 +1264 @@
+-        const auto script{GetScriptForMultisig(1, std::vector{2, dummy_pubkey})};
++        const auto script{GetScriptForMultisig(1, std::vector<CPubKey>(2, dummy_pubkey))};
+--- a/src/test/serialize_tests.cpp
++++ b/src/test/serialize_tests.cpp
+@@ -355,4 +355,2 @@
+-    const enum {
+-        RAW,
+-        HEX,
+-    } m_base_format;
++    enum Format { RAW, HEX };
++    const Format m_base_format;
+@@ -473 +471 @@
+-    ParamsStream pstream{stream, RAW, other_param_used, other_param_ignored};
++    ParamsStream pstream{ParamsStream{ParamsStream{stream, other_param_ignored}, other_param_used}, RAW};
+@@ -488 +486 @@
+-    ParamsStream pstream{std::move(stream), RAW, HEX, RAW};
++    ParamsStream pstream{ParamsStream{ParamsStream{std::move(stream), RAW}, HEX}, RAW};
+--- a/src/test/settings_tests.cpp
++++ b/src/test/settings_tests.cpp
+@@ -31 +31,2 @@
+-inline std::ostream& operator<<(std::ostream& os, const common::SettingsValue& value)
++template<typename T> requires std::same_as<T, common::SettingsValue>
++inline std::ostream& operator<<(std::ostream& os, const T& value)
+--- a/src/test/util/common.cpp
++++ b/src/test/util/common.cpp
+@@ -134 +134 @@
+-    return os << strprintf("XOnlyPubKey(pubkey=%s)", HexStr(pk));
++    return os << strprintf("XOnlyPubKey(pubkey=%s)", HexStr(std::span{pk.data(), pk.size()}));
+--- a/src/txgraph.cpp
++++ b/src/txgraph.cpp
+@@ -3386 +3386 @@
+-        auto it = std::lower_bound(trim_data.begin(), trim_data.end(), index, [](TrimTxData& elem, GraphIndex idx) noexcept {
++        auto it = std::lower_bound(trim_data.begin(), trim_data.end(), index, [](const TrimTxData& elem, GraphIndex idx) noexcept {
+--- a/src/uint256.cpp
++++ b/src/uint256.cpp
+@@ -10,26 +10,2 @@
+-template <unsigned int BITS>
+-std::string base_blob<BITS>::GetHex() const
+-{
+-    uint8_t m_data_rev[WIDTH];
+-    for (int i = 0; i < WIDTH; ++i) {
+-        m_data_rev[i] = m_data[WIDTH - 1 - i];
+-    }
+-    return HexStr(m_data_rev);
+-}
+-
+-template <unsigned int BITS>
+-std::string base_blob<BITS>::ToString() const
+-{
+-    return (GetHex());
+-}
+-
+-// Explicit instantiations for base_blob<160>
+-template std::string base_blob<160>::GetHex() const;
+-template std::string base_blob<160>::ToString() const;
+-
+-// Explicit instantiations for base_blob<256>
+-template std::string base_blob<256>::GetHex() const;
+-template std::string base_blob<256>::ToString() const;
+-
+-const uint256 uint256::ZERO(0);
+-const uint256 uint256::ONE(1);
++static_assert(uint256::ZERO.data()[0] == 0);
++static_assert(uint256::ONE.data()[0] == 1);
+--- a/src/uint256.h
++++ b/src/uint256.h
+@@ -132,0 +133,16 @@
++}
++
++template <unsigned int BITS>
++std::string base_blob<BITS>::GetHex() const
++{
++    uint8_t m_data_rev[WIDTH];
++    for (int i = 0; i < WIDTH; ++i) {
++        m_data_rev[i] = m_data[WIDTH - 1 - i];
++    }
++    return HexStr(m_data_rev);
++}
++
++template <unsigned int BITS>
++std::string base_blob<BITS>::ToString() const
++{
++    return (GetHex());
+@@ -207,0 +224,3 @@
++inline constexpr uint256 uint256::ZERO{0};
++inline constexpr uint256 uint256::ONE{1};
++
+--- a/src/util/fs.h
++++ b/src/util/fs.h
+@@ -35 +35,2 @@
+-    using std::filesystem::path::path;
++    path() = default;
++    path(const char8_t* c) : std::filesystem::path(c) {}
+--- a/src/util/macros.h
++++ b/src/util/macros.h
+@@ -11 +11 @@
+-#define BITCOIN_UNIQUE_NAME(name) PASTE2(name, __COUNTER__)
++#define BITCOIN_UNIQUE_NAME(name) PASTE2(name, __LINE__)
+--- a/src/util/vecdeque.h
++++ b/src/util/vecdeque.h
+@@ -185 +185 @@
+-    bool friend operator==(const VecDeque& a, const VecDeque& b)
++    friend bool operator==(const VecDeque& a, const VecDeque& b)
+@@ -195 +195 @@
+-    std::strong_ordering friend operator<=>(const VecDeque& a, const VecDeque& b)
++    friend std::strong_ordering operator<=>(const VecDeque& a, const VecDeque& b)
+--- a/src/boost/assert/source_location.hpp
++++ b/src/boost/assert/source_location.hpp
+@@ -27 +27,2 @@
+-struct source_location
++template<class = void>
++struct boost_source_location
+@@ -38,5 +39,5 @@
+-    BOOST_CONSTEXPR source_location() BOOST_NOEXCEPT: file_( "" ), function_( "" ), line_( 0 ), column_( 0 )
+-    {
+-    }
+-
+-    BOOST_CONSTEXPR source_location( char const * file, boost::uint_least32_t ln, char const * function, boost::uint_least32_t col = 0 ) BOOST_NOEXCEPT: file_( file ), function_( function ), line_( ln ), column_( col )
++    BOOST_CONSTEXPR boost_source_location() BOOST_NOEXCEPT: file_( "" ), function_( "" ), line_( 0 ), column_( 0 )
++    {
++    }
++
++    BOOST_CONSTEXPR boost_source_location( char const * file, boost::uint_least32_t ln, char const * function, boost::uint_least32_t col = 0 ) BOOST_NOEXCEPT: file_( file ), function_( function ), line_( ln ), column_( col )
+@@ -48 +49 @@
+-    BOOST_CONSTEXPR source_location( std::source_location const& loc ) BOOST_NOEXCEPT: file_( loc.file_name() ), function_( loc.function_name() ), line_( loc.line() ), column_( loc.column() )
++    BOOST_CONSTEXPR boost_source_location( std::source_location const& loc ) BOOST_NOEXCEPT: file_( loc.file_name() ), function_( loc.function_name() ), line_( loc.line() ), column_( loc.column() )
+@@ -127 +128 @@
+-    inline friend bool operator==( source_location const& s1, source_location const& s2 ) BOOST_NOEXCEPT
++    inline friend bool operator==( boost_source_location const& s1, boost_source_location const& s2 ) BOOST_NOEXCEPT
+@@ -132 +133 @@
+-    inline friend bool operator!=( source_location const& s1, source_location const& s2 ) BOOST_NOEXCEPT
++    inline friend bool operator!=( boost_source_location const& s1, boost_source_location const& s2 ) BOOST_NOEXCEPT
+@@ -136,0 +138 @@
++using source_location = boost_source_location<>;
+--- a/src/boost/test/detail/global_typedef.hpp
++++ b/src/boost/test/detail/global_typedef.hpp
+@@ -142 +142 @@
+-namespace { BOOST_JOIN( inst, _t)& inst BOOST_ATTRIBUTE_UNUSED = BOOST_JOIN( inst, _t)::instance(); }
++inline BOOST_JOIN( inst, _t)& inst BOOST_ATTRIBUTE_UNUSED = BOOST_JOIN( inst, _t)::instance();
+--- a/src/boost/test/impl/debug.ipp
++++ b/src/boost/test/impl/debug.ipp
+@@ -959 +959 @@
+-        dbg_starter starter = s_info.m_dbg_starter_reg[s_info.p_dbg];
++        dbg_starter starter = s_info.m_dbg_starter_reg[s_info.p_dbg.get()];
+--- a/src/boost/test/impl/execution_monitor.ipp
++++ b/src/boost/test/impl/execution_monitor.ipp
+@@ -429 +429 @@
+-    case SI_TIMER:
++    case -2:
+--- a/src/boost/test/impl/framework.ipp
++++ b/src/boost/test/impl/framework.ipp
+@@ -220 +220 @@
+-            const_string name( tu.p_name );
++            const_string name( tu.p_name.get() );
+--- a/src/boost/test/utils/named_params.hpp
++++ b/src/boost/test/utils/named_params.hpp
+@@ -182,2 +182 @@
+-: Rest
+-, nfp_detail::named_parameter_base<named_parameter_combine<NP,Rest> > {
++: Rest {
+@@ -205 +204,3 @@
+-    using       nfp_detail::named_parameter_base<named_parameter_combine<NP,Rest> >::operator,;
++    template<typename Next>
++    named_parameter_combine<Next,self_type> operator,(Next const& np) const
++    { return named_parameter_combine<Next,self_type>(np, *this); }
+--- a/src/boost/test/utils/xml_printer.hpp
++++ b/src/boost/test/utils/xml_printer.hpp
+@@ -48 +48 @@
+-    static std::map<char,char const*> const char_type{{
++    static std::map<char,char const*> const char_type{
+@@ -54 +54 @@
+-    }};
++    };
