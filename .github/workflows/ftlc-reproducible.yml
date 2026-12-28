@@ -128,6 +128,14 @@ jobs:
         run: |
           (cd /usr && cp -a --parents include/boost lib/x86_64-linux-gnu/cmake/{Boost,boost_headers}-1.90.0 "$RUNNER_TEMP/ftlc/")
           source contrib/guix/libexec/prelude.bash
+          channel="$RUNNER_TEMP/guix.git"
+          git init --bare --initial-branch=master "$channel"
+          fetch_guix_channel() {
+            git -C "$channel" -c http.version=HTTP/1.1 fetch --atomic --no-tags "$1" \
+              refs/heads/master:refs/heads/master refs/heads/keyring:refs/heads/keyring
+          }
+          fetch_guix_channel https://git.savannah.gnu.org/git/guix.git || fetch_guix_channel https://codeberg.org/guix/guix.git
+          export ADDITIONAL_GUIX_TIMEMACHINE_FLAGS="--url=file://$channel"
           JOBS=3
           drv=$(time-machine build -d -f ci/test/ftlc.scm)
           out=$(guix build -c "$JOBS" "$drv")
