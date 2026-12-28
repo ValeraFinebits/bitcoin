@@ -65,7 +65,8 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/test/ftlc-build.bash" "$RUNNER_TEMP/${{ matrix.dir }}" ${{ matrix.jobs }}
           dpkg-query -W binutils cmake libboost1.90-dev linux-libc-dev ninja-build > "$RUNNER_TEMP/${{ matrix.dir }}/bin/packages.txt"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - &upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ matrix.dir }}
           path: ${{ runner.temp }}/${{ matrix.dir }}/bin/
@@ -77,31 +78,48 @@ jobs:
     needs: build
     runs-on: ubuntu-26.04
     timeout-minutes: 25
-    steps:
+    env:
+      FIRST: serial
+      SECOND: parallel
+      INPUTS: packages.txt
+    steps: &compare
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ env.FIRST }}
+          path: ${{ env.FIRST }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ env.SECOND }}
+          path: ${{ env.SECOND }}
       - name: Compare executables
         shell: bash
         run: |
-          diff -u {serial,parallel}/packages.txt
           for name in ${{ env.TARGETS }}; do
-            test -s "serial/$name"
-            test -s "parallel/$name"
-            sha256sum {serial,parallel}/"$name" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
-            cmp {serial,parallel}/"$name" || echo "$name" >> mismatches
+            test -s "$FIRST/$name"
+            test -s "$SECOND/$name"
+            sha256sum "$FIRST/$name" "$SECOND/$name" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            cmp "$FIRST/$name" "$SECOND/$name" || echo "$name" >> mismatches
           done
           if [[ -s mismatches ]]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends diffoscope-minimal
             while read -r name; do
-              timeout 120s diffoscope --max-text-report-size 64000 {serial,parallel}/"$name" || true
+              timeout 120s diffoscope --max-text-report-size 64000 "$FIRST/$name" "$SECOND/$name" || true
             done < mismatches
             exit 1
           fi
+      - name: Compare build inputs
+        if: ${{ !cancelled() }}
+        run: diff -u "$FIRST/$INPUTS" "$SECOND/$INPUTS"
 
   guix:
     if: github.repository == 'ValeraFinebits/bitcoin'
     runs-on: ubuntu-26.04
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [guix-a, guix-b]
     steps:
       - *checkout
       - *prepare
@@ -135,10 +153,26 @@ jobs:
               refs/heads/master:refs/heads/master refs/heads/keyring:refs/heads/keyring
           }
           fetch_guix_channel https://git.savannah.gnu.org/git/guix.git || fetch_guix_channel https://codeberg.org/guix/guix.git
-          export ADDITIONAL_GUIX_TIMEMACHINE_FLAGS="--url=file://$channel"
+          export ADDITIONAL_GUIX_TIMEMACHINE_FLAGS="--url=$channel"
           JOBS=3
           drv=$(time-machine build -d -f ci/test/ftlc.scm)
           out=$(guix build -c "$JOBS" "$drv")
           guix build -c "$JOBS" --check "$drv"
           cd "$out"
           sha256sum ${{ env.TARGETS }} | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          dest="$RUNNER_TEMP/${{ matrix.dir }}/bin"
+          mkdir -p "$dest"
+          cp ${{ env.TARGETS }} "$dest/"
+          echo "$drv" > "$dest/derivation.txt"
+
+      - *upload
+
+  compare-guix:
+    needs: guix
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      FIRST: guix-a
+      SECOND: guix-b
+      INPUTS: derivation.txt
+    steps: *compare
