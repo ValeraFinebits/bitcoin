@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 import csv
 import os
+import platform
 import re
 import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
 from statistics import median
+from tempfile import TemporaryDirectory
 
 TARGETS = os.environ["TARGETS"].split()
 COMPILERS = {"ftlc": "./ftlc", "clang": "clang++-21", "gcc": "g++-15"}
+FLAGS = ("O0", "O1", "O2", "O3", "Os")
+TRIALS = int(os.environ.get("TRIALS", "3"))
 SCENARIOS = ("clean", "validation.cpp", "validation.h")
 RESULTS = Path("results")
 JOBS = "3"
@@ -64,79 +68,133 @@ def build_once(build, scenario, write):
     print(f"{scenario}: {elapsed} s, {peak} KiB peak RSS, {len(objects)} objects")
 
 
-def measure(opt, trial):
-    RESULTS.mkdir(exist_ok=True)
-    cpu = next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
-               if line.startswith("model name"))
-    order = list(COMPILERS)
+def run_compiler(compiler, opt, write):
+    with TemporaryDirectory(dir=Path.cwd()) as temp:
+        build = Path(temp) / "build"
+        subprocess.run(["bash", Path(__file__).with_name("ftlc-build.bash"), build, JOBS,
+                        compiler, f"-{opt}", "benchmark"], check=True)
+        build_once(build, "clean", write)
+        for scenario in SCENARIOS[1:]:
+            source = Path("src/src") / scenario
+            stat = source.stat()
+            original = source.read_bytes()
+            try:
+                source.write_bytes(original + b"\n")
+                build_once(build, scenario, write)
+            finally:
+                source.write_bytes(original)
+                os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+
+def rotate(items, shift):
+    shift %= len(items)
+    return items[shift:] + items[:shift]
+
+
+def measure(opt, trial, runner):
+    order = rotate(list(COMPILERS), trial - 1 - FLAGS.index(opt))
     failed = False
     with (RESULTS / f"{opt}-{trial}.csv").open("w", newline="", buffering=1) as stream:
         writer = csv.writer(stream)
-        writer.writerow(["flag", "trial", "compiler", "version", "cpu", "scenario", "target",
-                         "seconds", "final_seconds", "rss_kib", "bytes", "objects"])
-        for compiler in order[trial - 1:] + order[:trial - 1]:
-            build = Path.cwd() / f"build-{compiler}"
+        writer.writerow(["flag", "trial", "compiler", "version", "runner", "cpu", "vcpus", "ram_gib", "os",
+                         "scenario", "target", "seconds", "final_seconds", "rss_kib", "bytes", "objects"])
+        for compiler in order:
             print(f"::group::{compiler} -{opt}, trial {trial}")
             try:
                 version = subprocess.check_output([COMPILERS[compiler], "--version"], text=True).splitlines()[0]
                 print(version)
-                subprocess.run(["bash", Path(__file__).with_name("ftlc-build.bash"), build, JOBS,
-                                compiler, f"-{opt}", "benchmark"], check=True)
 
                 def write(row):
-                    writer.writerow([f"-{opt}", trial, compiler, version, cpu, *row])
+                    writer.writerow([f"-{opt}", trial, compiler, version, *runner, *row])
 
-                build_once(build, "clean", write)
-                for scenario in SCENARIOS[1:]:
-                    source = Path("src/src") / scenario
-                    stat = source.stat()
-                    original = source.read_bytes()
-                    try:
-                        source.write_bytes(original + b"\n")
-                        build_once(build, scenario, write)
-                    finally:
-                        source.write_bytes(original)
-                        os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                run_compiler(compiler, opt, write)
             except (OSError, subprocess.CalledProcessError, RuntimeError, KeyError, ValueError) as error:
                 failed = True
                 print(f"::error::{compiler} -{opt}: {error}")
             finally:
                 print("::endgroup::")
+    return failed
+
+
+def run_batch(opt, trial):
+    RESULTS.mkdir(exist_ok=True)
+    cpu = next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+               if line.startswith("model name"))
+    ram = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1024**3
+    runner = (1 if trial == "all" else int(trial), cpu, len(os.sched_getaffinity(0)),
+              f"{ram:.2f}", platform.freedesktop_os_release()["PRETTY_NAME"])
+    trials = range(1, TRIALS + 1) if trial == "all" else [int(trial)]
+    failed = False
+    for number in trials:
+        flags = rotate(FLAGS, 2 * (number - 1)) if opt == "all" else [opt]
+        for flag in flags:
+            if measure(flag, number, runner):
+                failed = True
     return int(failed)
 
 
 def report():
-    rows = defaultdict(list)
+    rows = defaultdict(dict)
+    runners = defaultdict(set)
     versions = set()
     for path in sorted(RESULTS.glob("*.csv")):
         with path.open(newline="") as stream:
             for row in csv.DictReader(stream):
                 versions.add(row["version"])
-                rows[row["target"], row["flag"], row["compiler"], row["scenario"]].append(row)
+                runner = tuple(row[key] for key in ("runner", "cpu", "vcpus", "ram_gib", "os"))
+                trial = row["trial"]
+                runners[runner].add(trial)
+                samples = rows[row["target"], row["flag"], row["compiler"], row["scenario"]]
+                if trial in samples:
+                    raise ValueError(f"Duplicate measurement in {path}")
+                samples[trial] = row
     if not rows:
         raise RuntimeError("No benchmark results")
 
     print("## Bitcoin Core build benchmark")
     print("\n" + " / ".join(sorted(versions)))
-    print("\nPatched `97d3e0c9f7b8`, Ninja `-j3`, compiler caches disabled. Medians of three trials.")
-    print("Each trial runs all three compilers sequentially on one runner. SQLite and CMake setup are excluded.")
+    print("\nPatched `97d3e0c9f7b8`, Ninja `-j3`, compiler caches disabled.")
+    print("Single trial." if TRIALS == 1 else "Medians of three trials.")
+    print("Each trial runs all selected flags and compilers sequentially on one runner. SQLite and CMake setup are excluded.")
     print("FTLC 0.5.2 treats `-O1` and `-O2` as `-O3`.")
-    print("\nTimes are in seconds. Each executable shows **time from Ninja start to completion / final command duration**.")
-    print("The seven targets share dependencies and build in parallel. Total time is measured independently.")
-    print("Clean peak RSS is per process for the full build and for each executable's final command.")
-    print("A dash means no rebuild. Incomplete samples are marked with the number of results available.")
+    print("\n### Runners\n")
+    print("| Runner | Trials | CPU | vCPUs | RAM (GiB) | OS |")
+    print("|---|---|---|---:|---:|---|")
+    for (number, *specs), trials in sorted(runners.items()):
+        print("| " + " | ".join([number, ", ".join(sorted(trials)), *specs]) + " |")
 
     def metric(samples, field, scale=1):
-        if len(samples) != 3:
-            return f"{len(samples)}/3"
-        values = [float(s[field]) for s in samples if s[field]]
+        if len(samples) != TRIALS:
+            return f"{len(samples)}/{TRIALS}"
+        values = [float(s[field]) for s in samples.values() if s[field]]
         if not values:
             return "-"
-        if len(values) != 3:
+        if len(values) != TRIALS:
             return "mixed"
         return f"{median(values) / scale:.2f}"
 
     flags = sorted({key[1] for key in rows})
+    print("\n### Relative build times for all seven executables\n")
+    print("Ratios use times from the same trial and runner. Values above 1x favor FTLC.")
+    print("Incomplete samples show the number of available observations.\n")
+    print("| Flag | Comparison | Clean | validation.cpp | validation.h |")
+    print("|---|---|---:|---:|---:|")
+    for flag in flags:
+        for compiler in ("gcc", "clang"):
+            cells = [f"`{flag}`", f"{compiler} / ftlc"]
+            for scenario in SCENARIOS:
+                other = rows["all", flag, compiler, scenario]
+                ftlc = rows["all", flag, "ftlc", scenario]
+                ratios = [float(other[t]["seconds"]) / float(ftlc[t]["seconds"])
+                          for t in other.keys() & ftlc.keys()
+                          if other[t]["runner"] == ftlc[t]["runner"] and float(ftlc[t]["seconds"]) > 0]
+                cells.append(f"{median(ratios):.2f}x" if len(ratios) == TRIALS else f"{len(ratios)}/{TRIALS}")
+            print("| " + " | ".join(cells) + " |")
+
+    print("\nTimes are in seconds. Each executable shows **time from Ninja start to completion / final command duration**.")
+    print("The seven targets share dependencies and build in parallel. Total time is measured independently.")
+    print("Clean peak RSS is per process for the full build and for each executable's final command.")
+    print("A dash means no rebuild.")
     for target in ["all", *TARGETS]:
         print(f"\n### {target if target != 'all' else 'All seven executables'}\n")
         print("| Flag | Compiler | Clean | validation.cpp | validation.h | Clean RSS (MiB) | Size (MiB) |")
@@ -147,7 +205,7 @@ def report():
                 for scenario in SCENARIOS:
                     samples = rows[target, flag, compiler, scenario]
                     elapsed = metric(samples, "seconds")
-                    if target != "all" and len(samples) == 3 and elapsed not in ("-", "mixed"):
+                    if target != "all" and len(samples) == TRIALS and elapsed not in ("-", "mixed"):
                         elapsed += " / " + metric(samples, "final_seconds")
                     cells.append(elapsed)
                 clean = rows[target, flag, compiler, "clean"]
@@ -159,4 +217,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "report":
         report()
     else:
-        sys.exit(measure(sys.argv[2], int(sys.argv[3])))
+        sys.exit(run_batch(sys.argv[2], sys.argv[3]))
