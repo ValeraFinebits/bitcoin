@@ -1,0 +1,5 @@
+--- a/src/boost/test/utils/runtime/parameter.hpp
++++ b/src/boost/test/utils/runtime/parameter.hpp
+@@ -136 +136 @@
+-    : p_name( name.begin(), name.end() )
++    : p_name( name.begin(), name.size() )

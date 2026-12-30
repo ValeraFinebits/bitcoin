@@ -156,7 +156,6 @@ def report():
     print("\nPatched `97d3e0c9f7b8`, Ninja `-j3`, compiler caches disabled.")
     print("Single trial." if TRIALS == 1 else "Medians of three trials.")
     print("Each trial runs all selected flags and compilers sequentially on one runner. SQLite and CMake setup are excluded.")
-    print("FTLC 0.5.2 treats `-O1` and `-O2` as `-O3`.")
     print("\n### Runners\n")
     print("| Runner | Trials | CPU | vCPUs | RAM (GiB) | OS |")
     print("|---|---|---|---:|---:|---|")
