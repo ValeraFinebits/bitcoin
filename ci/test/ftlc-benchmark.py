@@ -14,7 +14,7 @@ TARGETS = os.environ["TARGETS"].split()
 COMPILERS = {"ftlc": "./ftlc", "clang": "clang++-21", "gcc": "g++-15"}
 FLAGS = ("O0", "O1", "O2", "O3", "Os")
 TRIALS = int(os.environ.get("TRIALS", "3"))
-SCENARIOS = ("clean", "validation.cpp", "validation.h")
+SCENARIOS = ("clean", "clientversion.cpp", "clientversion.h")
 RESULTS = Path("results")
 JOBS = "3"
 
@@ -42,25 +42,22 @@ def build_once(build, scenario, write):
 
     objects = [name for name in steps if name.endswith(".o")]
     if not process.returncode:
-        if scenario == "validation.cpp" and (len(objects) != 1 or not objects[0].endswith("/validation.cpp.o")):
-            raise RuntimeError(f"Unexpected objects after editing validation.cpp: {objects}")
-        if scenario == "validation.h" and len(objects) < 2:
+        if scenario.endswith(".cpp") and (len(objects) != 1 or not objects[0].endswith(f"/{scenario}.o")):
+            raise RuntimeError(f"Unexpected objects after editing {scenario}: {objects}")
+        if scenario.endswith(".h") and len(objects) < 2:
             raise RuntimeError("The header edit did not rebuild dependent objects")
-        if not {"bin/bitcoind", "bin/test_bitcoin"} <= steps.keys():
-            raise RuntimeError(f"Missing node or test link in {scenario}")
+        missing = [target for target in TARGETS if f"bin/{target}" not in steps or target not in rss]
+        if missing:
+            raise RuntimeError(f"Missing link records in {scenario}: {', '.join(missing)}")
 
     total = 0
     for target in TARGETS:
         output = f"bin/{target}"
         if output not in steps:
-            if process.returncode:
-                continue
-            if scenario == "clean":
-                raise RuntimeError(f"Missing {output} in the clean build")
-        ready, final = steps.get(output, ("", ""))
+            continue
+        ready, final = steps[output]
         size = (build / output).stat().st_size
-        peak = rss[target] if output in steps else ""
-        write([scenario, target, ready, final, peak, size, ""])
+        write([scenario, target, ready, final, rss[target], size, ""])
         total += size
     process.check_returncode()
     elapsed, peak = timing.read_text().split()
@@ -176,7 +173,8 @@ def report():
     print("\n### Relative build times for all seven executables\n")
     print("Ratios use times from the same trial and runner. Values above 1x favor FTLC.")
     print("Incomplete samples show the number of available observations.\n")
-    print("| Flag | Comparison | Clean | validation.cpp | validation.h |")
+    columns = " | ".join(("Clean", *SCENARIOS[1:]))
+    print(f"| Flag | Comparison | {columns} |")
     print("|---|---|---:|---:|---:|")
     for flag in flags:
         for compiler in ("gcc", "clang"):
@@ -193,10 +191,10 @@ def report():
     print("\nTimes are in seconds. Each executable shows **time from Ninja start to completion / final command duration**.")
     print("The seven targets share dependencies and build in parallel. Total time is measured independently.")
     print("Clean peak RSS is per process for the full build and for each executable's final command.")
-    print("A dash means no rebuild.")
+    print("Both incremental builds must relink all seven executables.")
     for target in ["all", *TARGETS]:
         print(f"\n### {target if target != 'all' else 'All seven executables'}\n")
-        print("| Flag | Compiler | Clean | validation.cpp | validation.h | Clean RSS (MiB) | Size (MiB) |")
+        print(f"| Flag | Compiler | {columns} | Clean RSS (MiB) | Size (MiB) |")
         print("|---|---|---:|---:|---:|---:|---:|")
         for flag in flags:
             for compiler in ("ftlc", "gcc", "clang"):
