@@ -1,0 +1,46 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -349 +349 @@
+-      clang_rt.builtins-${system_arch_suffix}
++      $<$<CXX_COMPILER_ID:Clang>:clang_rt.builtins-${system_arch_suffix}>
+--- a/src/node/block_template_manager.cpp
++++ b/src/node/block_template_manager.cpp
+@@ -169 +169 @@
+-            auto new_tmpl{CreateNewTemplate(create_options)};
++            auto new_tmpl{CreateNewTemplate(create_options).get()};
+--- a/src/rpc/util.h
++++ b/src/rpc/util.h
+@@ -331 +331,5 @@
++#ifdef _MSC_VER
++    using Flag = bool;
++#else
+     template <typename Flag> requires std::same_as<Flag, bool>
++#endif
+@@ -361 +365,3 @@
++#ifndef _MSC_VER
+     template <typename Flag> requires std::same_as<Flag, bool>
++#endif
+--- a/src/test/util_not_null_tests.cpp
++++ b/src/test/util_not_null_tests.cpp
+@@ -93,7 +93,9 @@
+-concept NotNullCopyConvertible = requires {
+-    typename std::bool_constant<([] {
+-        util::NotNull<Source> copy_source{Source{}};
+-        [[maybe_unused]] util::NotNull<Target> copy_target{copy_source};
+-        return true;
+-    }())>;
+-};
++constexpr bool CheckNotNullCopy()
++{
++    util::NotNull<Source> copy_source{Source{}};
++    [[maybe_unused]] util::NotNull<Target> copy_target{copy_source};
++    return true;
++}
++
++template <class Target, class Source>
++concept NotNullCopyConvertible = requires { typename std::bool_constant<CheckNotNullCopy<Target, Source>()>; };
+--- a/src/util/threadnames.cpp
++++ b/src/util/threadnames.cpp
+@@ -29 +29 @@
+-#if defined(PR_SET_NAME)
++#if defined(PR_SET_NAME) && !defined(__ftl_windows__)
